@@ -140,6 +140,53 @@ the circuit opens for 5 seconds, then transitions to half-open where it allows 3
 
 ## Asynchronous Communication (Kafka)
 
+Order notifications will be communicated between Order Service and Notification Service by Kafka asynchronizely based on 
+event driven architecture.
+
+I used Apache Avro for schema definition and Confluent Schema Registry for schema management.
+
+```json
+{
+  "type": "record",
+  "name": "OrderPlacedEvent",
+  "namespace": "dev.swang.ecommerce.orderservice.event",
+  "fields": [
+    { "name": "orderNumber", "type": "string" },
+    { "name": "email", "type": "string" },
+    { "name": "firstName", "type": "string" },
+    { "name": "lastName", "type": "string" }
+  ]
+}
+```
+
+Produce events in the Order Service
+
+```java
+// Inside OrderService.java
+OrderPlacedEvent orderPlacedEvent = new OrderPlacedEvent(
+    order.getOrderNumber(),
+    orderRequest.userDetails().email(),
+    orderRequest.userDetails().firstName(),
+    orderRequest.userDetails().lastName()
+);
+kafkaTemplate.send("order-placed", orderPlacedEvent);
+```
+
+Consume events in the Notification Service
+
+```java
+@Service
+@RequiredArgsConstructor
+public class NotificationService {
+    private final JavaMailSender mailSender;
+
+    @KafkaListener(topics = "order-placed")
+    public void listen(OrderPlacedEvent event) {
+        // Send email notification logic
+    }
+}
+```
+
 ## Observability with Grafana Stack
 
 I integrated the complete Grafana stack to implement comprehensive observability across all services:
@@ -149,3 +196,48 @@ I integrated the complete Grafana stack to implement comprehensive observability
 - **Loki**: log aggregation system (similar to Elasticsearch)
   When running the application without passing -Dspring.profiles.active=loki|prod, the LOKI appender will be bypassed entirely.
 - **Tempo**: distributed tracing backend
+
+For logging, I configured Loki integration using logback:
+
+```xml
+<configuration>
+    <appender name="LOKI" class="com.github.loki4j.logback.Loki4jAppender">
+        <http>
+            <url>http://localhost:3100/loki/api/v1/push</url>
+        </http>
+        <format>
+            <label>
+                <pattern>application=${appName},host=${HOSTNAME},level=%level</pattern>
+            </label>
+            <message>
+                <pattern>${FILE_LOG_PATTERN}</pattern>
+            </message>
+        </format>
+    </appender>
+
+    <root level="INFO">
+        <appender-ref ref="LOKI"/>
+    </root>
+</configuration>
+```
+
+For metrics, I used Spring Boot Actuator with Micrometer Prometheus registry:
+
+```
+management.endpoints.web.exposure.include=health, info, metrics, prometheus
+management.metrics.distribution.percentiles-histogram.http.server.requests=true
+management.observations.key-values.application=order-service
+```
+
+For tracing, I implemented distributed tracing with Micrometer Tracing:
+
+```java
+@Observed
+public class OrderRepository {
+    // Repository methods
+}
+```
+
+This setup provides a complete picture of system behavior, making debugging and performance analysis much easier.
+
+## Testing Strategy
